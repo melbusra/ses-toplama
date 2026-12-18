@@ -195,8 +195,21 @@ var db;
 function dbAc(){ return new Promise(function(ok, red){ var r = indexedDB.open("video_toplama", 1);
   r.onupgradeneeded = function(){ r.result.createObjectStore("kayit"); r.result.createObjectStore("meta"); };
   r.onsuccess = function(){ db = r.result; ok(); }; r.onerror = function(){ red(r.error); }; }); }
-function dbIs(store, mod, f){ return new Promise(function(ok, red){ var t = db.transaction(store, mod), s = t.objectStore(store), r = f(s);
-  t.oncomplete = function(){ ok(r && r.result); }; t.onerror = function(){ red(t.error); }; }); }
+function dbIs(store, mod, f){ return new Promise(function(ok, red){ var t, s, r;
+  try { t = db.transaction(store, mod); s = t.objectStore(store); r = f(s); } catch (e) { red(e); return; }   // bağlantı kapanmışsa senkron hata
+  t.oncomplete = function(){ ok(r && r.result); }; t.onerror = function(){ red(t.error); }; t.onabort = function(){ red(t.error); }; }); }
+// iOS Safari: (1) Blob'u IndexedDB'ye yazarken "Error preparing Blob/File data" hatası -> video ham bayt (ArrayBuffer) olarak saklanır;
+// (2) arka planda bağlantı kapanabilir -> hata olursa veritabanı yeniden açılıp bir kez daha denenir. Eski Blob kayıtları okunmaya devam eder.
+function kayitHazirla(k){ return (k.veri ? Promise.resolve(k.veri) : k.blob.arrayBuffer()).then(function(b){
+  var d = {}; Object.keys(k).forEach(function(a){ if (a !== "blob") d[a] = k[a]; }); d.veri = b; return d; }); }
+function kayitOku(k){ if (k && !k.blob && k.veri) k.blob = new Blob([k.veri], {type: k.mime || "video/mp4"}); return k; }
+function kayitYaz(i, k){
+  return kayitHazirla(k).then(function(d){
+    var yaz = function(){ return dbIs("kayit", "readwrite", function(s){ return s.put(d, anahtar(i)); }); };
+    return yaz().catch(function(){ try { db.close(); } catch (e) {} return dbAc().then(yaz); });
+  });
+}
+function hataAdi(e){ return e ? (e.name || "") + (e.message ? ": " + e.message : "") : "bilinmeyen hata"; }
 function anahtar(i){ return kod + "|" + i; }
 var kayitlar = {};   // sıra no -> {blob, mime, sure, adl}
 var meta = null;
@@ -294,13 +307,21 @@ function tamamla(){
   if (!var_) return;
   var adl = SIRA[i][1] === "dogru1" ? document.querySelector("input[name=adl]:checked").value : "";
   var kayit = {blob: var_.blob, mime: var_.mime, sure: var_.sure, adl: adl, zaman: new Date().toISOString()};
-  dbIs("kayit", "readwrite", function(s){ return s.put(kayit, anahtar(i)); }).then(function(){
+  var ilerle = function(){
     kayitlar[i] = kayit; bekleyen = null;
     yildizPatlat();
-    if (DRIVE) yukle(i);
     var sonraki = i + 1; while (sonraki < SIRA.length && kayitlar[sonraki]) sonraki++;
     setTimeout(function(){ kartGoster(sonraki < SIRA.length ? sonraki : ilkEksik()); }, 450);
-  }).catch(function(){ alert("Kayıt telefona yazılamadı (yer dolu olabilir)."); });
+  };
+  kayitYaz(i, kayit).then(function(){ ilerle(); if (DRIVE) yukle(i); }).catch(function(e){
+    if (!DRIVE) { alert("Kayıt telefona yazılamadı (" + hataAdi(e) + "). Sayfayı yenilemeden \"Tamam\"a tekrar basın; olmazsa araştırmacıya bu mesajı iletin."); return; }
+    // Drive modu: telefona yazılamadıysa video doğrudan Drive'a gönderilir (sayfa açık kaldıkça bellekte tutulur)
+    kayit.telefondaYok = true; kayitlar[i] = kayit;
+    yukle(i).then(function(){
+      if (kayit.yuklendi) ilerle();
+      else { delete kayitlar[i]; alert("Video telefona yazılamadı ve gönderilemedi (" + hataAdi(e) + "). Sayfayı yenilemeden \"Tamam\"a tekrar basın."); }
+    });
+  });
 }
 
 function yildizPatlat(){ var s = document.createElement("div"); s.className = "konfeti"; s.textContent = "⭐"; s.style.left = "50%"; document.body.appendChild(s); setTimeout(function(){ s.remove(); }, 2500); }
@@ -323,7 +344,7 @@ function yukle(i){
   gonderiliyor[i] = true; durumYaz(simdiki); gonderDurumYaz();
   return gonder(dosyaAdi(i), k.blob, k.mime).then(function(){
     k.yuklendi = true; k.hata = false;
-    return dbIs("kayit", "readwrite", function(s){ return s.put(k, anahtar(i)); });
+    return k.telefondaYok ? null : kayitYaz(i, k);
   }).catch(function(){ k.hata = true; }).then(function(){ delete gonderiliyor[i]; durumYaz(simdiki); gonderDurumYaz(); if (tumuGitti()) etiketGonder(); });
 }
 function hepsiniGonder(){ metaGonder(); var p = Promise.resolve(); SIRA.forEach(function(_, i){ p = p.then(function(){ return yukle(i); }); }); return p; }
@@ -432,7 +453,7 @@ dbAc().then(function(){
   return dbIs("meta", "readonly", function(s){ return s.get(kod); });
 }).then(function(m){
   meta = m || null;
-  return Promise.all(SIRA.map(function(_, i){ return dbIs("kayit", "readonly", function(s){ return s.get(anahtar(i)); }).then(function(k){ if (k) kayitlar[i] = k; }); }));
+  return Promise.all(SIRA.map(function(_, i){ return dbIs("kayit", "readonly", function(s){ return s.get(anahtar(i)); }).then(function(k){ if (k) kayitlar[i] = kayitOku(k); }); }));
 }).then(function(){
   goster(meta ? "nasilEkran" : "onayEkran");
   if (DRIVE && meta) hepsiniGonder();
