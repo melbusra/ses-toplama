@@ -258,9 +258,14 @@ function onizlemeKapat(){
 }
 
 // --- kamera ve kayıt
-var akis = null, mime = "", kamera = "user";
+var akis = null, mime = "", kamera = "user", mimeYedek = false;
+function kayitSorunu(m){ zamanlayici.forEach(clearTimeout); zamanlayici = []; $("kaydet").disabled = false; $("kayitta").classList.add("gizli");
+  if (!mimeYedek) { mimeYedek = true; mime = mimeSec(); }   // bir sonraki deneme webm ile
+  $("balon").textContent = m; }
 function mimeSec(){
   var aday = ["video/mp4;codecs=avc1,mp4a","video/mp4","video/webm;codecs=vp8,opus","video/webm"];
+  if (/Android/i.test(navigator.userAgent)) aday = ["video/webm;codecs=vp8,opus","video/webm","video/mp4"];
+  if (mimeYedek) aday = aday.filter(function(t){ return t.indexOf("webm") >= 0; });
   for (var i = 0; i < aday.length; i++) if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(aday[i])) return aday[i];
   return "";
 }
@@ -283,7 +288,8 @@ function kayitBasla(){
   try { kaydedici = new MediaRecorder(akis, secenek); } catch (e) { kaydedici = new MediaRecorder(akis); }
   kaydedici.ondataavailable = function(e){ if (e.data && e.data.size) parcalar.push(e.data); };
   kaydedici.onstop = kayitBitti;
-  kaydedici.start();
+  kaydedici.onerror = function(){ kaydedici.onstop = null; kayitSorunu("⚠️ Kayıt alınamadı, Kaydet'e tekrar basın."); };
+  try { kaydedici.start(); } catch (e) { kaydedici = null; kayitSorunu("⚠️ Kayıt başlamadı, Kaydet'e tekrar basın."); return; }
   basZaman = performance.now();
   $("kaydet").disabled = true; $("kayitta").classList.remove("gizli");
   $("balon").textContent = "🤫 Sessizce bekle…";
@@ -296,6 +302,7 @@ function kayitBitti(){
   $("kaydet").disabled = false; $("kayitta").classList.add("gizli");
   var tip = (kaydedici.mimeType || mime || "video/webm").split(";")[0];
   var blob = new Blob(parcalar, {type: tip});
+  if (blob.size < 2000) { kayitSorunu("⚠️ Video boş çıktı, Kaydet'e tekrar basın."); return; }
   var sure = (performance.now() - basZaman) / 1000;
   bekleyen = {blob: blob, mime: tip, sure: sure};
   onizlemeAc(blob);
@@ -345,7 +352,7 @@ function yukle(i){
   return gonder(dosyaAdi(i), k.blob, k.mime).then(function(){
     k.yuklendi = true; k.hata = false;
     return k.telefondaYok ? null : kayitYaz(i, k);
-  }).catch(function(){ k.hata = true; }).then(function(){ delete gonderiliyor[i]; durumYaz(simdiki); gonderDurumYaz(); if (tumuGitti()) etiketGonder(); });
+  }).catch(function(e){ k.hata = true; k.hataMetni = String(e && e.message || e).slice(0, 80); }).then(function(){ delete gonderiliyor[i]; durumYaz(simdiki); gonderDurumYaz(); if (tumuGitti()) etiketGonder(); });
 }
 function hepsiniGonder(){ metaGonder(); var p = Promise.resolve(); SIRA.forEach(function(_, i){ p = p.then(function(){ return yukle(i); }); }); return p; }
 function tumuGitti(){ return SIRA.every(function(_, i){ return kayitlar[i] && kayitlar[i].yuklendi; }); }
@@ -358,7 +365,7 @@ function etiketGonder(){ if (etiketGitti) return; etiketGitti = true;
 function durumYaz(i){
   var d = $("durum"); if (!DRIVE || !kayitlar[i]) { d.classList.add("gizli"); return; }
   d.classList.remove("gizli");
-  d.textContent = gonderiliyor[i] ? "☁️ gönderiliyor…" : kayitlar[i].yuklendi ? "✅ gönderildi" : kayitlar[i].hata ? "⏳ gönderilemedi, birazdan tekrar denenecek" : "☁️ sırada";
+  d.textContent = gonderiliyor[i] ? "☁️ gönderiliyor…" : kayitlar[i].yuklendi ? "✅ gönderildi" : kayitlar[i].hata ? "⏳ gönderilemedi (" + (kayitlar[i].hataMetni || "?") + "), birazdan tekrar denenecek" : "☁️ sırada";
 }
 function gonderDurumYaz(){
   if (!DRIVE) return;
